@@ -709,4 +709,585 @@
         }
         draw();
     };
+
+    /* =====================================================================
+       Widgets added for the lesson-pattern rebuild (calculators + generic drills).
+       Each takes (el, cfg); cfg comes from the page file's widget entry when present.
+       ===================================================================== */
+    const r3 = v => (Number.isFinite(v) ? (Math.round(v * 1000) / 1000).toString() : '–');
+    const pct = v => (Number.isFinite(v) ? (Math.round(v * 10000) / 100).toFixed(2) + '%' : '–');
+    const nums = s => String(s).split(/[\s,;]+/).filter(Boolean).map(Number).filter(Number.isFinite);
+    function textIn(p, label, val, fn, w) {
+        const l = document.createElement('label'); l.innerHTML = `<span>${label}</span>`;
+        const i = document.createElement('input'); i.className = 'txt'; i.value = val; i.style.width = (w || 220) + 'px';
+        i.addEventListener('input', () => fn(i.value)); l.appendChild(i); p.appendChild(l); return i;
+    }
+
+    /* ---- Generic: sort each item into the right category ---- */
+    V.sorter = (el, cfg) => {
+        head(el, cfg.title || 'Sort each item', cfg.sub || 'Pick a category for every item, then press Check.');
+        const wrap = box(el); wrap.className = 'sort-items';
+        const picks = cfg.items.map(() => null);
+        cfg.items.forEach(([txt], i) => {
+            const d = document.createElement('div'); d.className = 'sort-item';
+            d.innerHTML = `<span class="it">${txt}</span><div class="opts-row">${cfg.cats.map((c, k) => `<button type="button" data-k="${k}">${c}</button>`).join('')}</div><span class="why" hidden></span>`;
+            d.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+                picks[i] = +b.dataset.k; d.classList.remove('ok', 'no'); d.querySelector('.why').hidden = true;
+                d.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+            }));
+            wrap.appendChild(d);
+        });
+        const c = ctrls(el), out = readout(el); out.textContent = `${cfg.items.length} items. Choose a category for each.`;
+        button(c, 'Check', () => {
+            let ok = 0, done = 0;
+            [...wrap.children].forEach((d, i) => {
+                const [, ans, why] = cfg.items[i];
+                if (picks[i] == null) return; done++;
+                const good = picks[i] === ans; if (good) ok++;
+                d.classList.toggle('ok', good); d.classList.toggle('no', !good);
+                const w = d.querySelector('.why'); w.hidden = false;
+                w.innerHTML = (good ? '✓ ' : `✗ It is <strong>${cfg.cats[ans]}</strong>. `) + (why || '');
+            });
+            out.textContent = `${ok} / ${cfg.items.length} correct` + (done < cfg.items.length ? ` (${cfg.items.length - done} not answered yet)` : ok === cfg.items.length ? '. All correct!' : '');
+        }, true);
+        button(c, 'Reset', () => { picks.fill(null); [...wrap.children].forEach(d => { d.classList.remove('ok', 'no'); d.querySelector('.why').hidden = true; d.querySelectorAll('button').forEach(x => x.classList.remove('on')); }); out.textContent = `${cfg.items.length} items. Choose a category for each.`; });
+    };
+
+    /* ---- Generic: put the steps in the right order ---- */
+    V.sequence = (el, cfg) => {
+        head(el, cfg.title || 'Put the steps in order', cfg.sub || 'Use ↑ and ↓ to reorder, then press Check.');
+        const r = rng(cfg.seed || 3);
+        let order = cfg.steps.map((_, i) => i);
+        do { order.sort(() => r() - .5); } while (order.every((v, i) => v === i));
+        const ol = document.createElement('ol'); ol.className = 'seq-list'; el.appendChild(ol);
+        const c = ctrls(el), out = readout(el);
+        function draw(mark) {
+            ol.innerHTML = order.map((s, i) => `<li class="${mark ? (s === i ? 'ok' : 'no') : ''}"><span>${cfg.steps[s]}</span><button type="button" data-u="${i}" aria-label="Move up">↑</button><button type="button" data-d="${i}" aria-label="Move down">↓</button></li>`).join('');
+            ol.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+                const i = +(b.dataset.u ?? b.dataset.d), j = b.dataset.u != null ? i - 1 : i + 1;
+                if (j < 0 || j >= order.length) return;
+                [order[i], order[j]] = [order[j], order[i]]; draw();
+            }));
+        }
+        draw(); out.textContent = 'Reorder the steps, then check.';
+        button(c, 'Check', () => { const ok = order.filter((s, i) => s === i).length; draw(true); out.textContent = ok === order.length ? '✓ Correct order. ' + (cfg.explain || '') : `${ok} / ${order.length} in the right place. Green = correct position.`; }, true);
+        button(c, 'Show answer', () => { order = cfg.steps.map((_, i) => i); draw(true); out.textContent = cfg.explain || 'This is the correct order.'; });
+    };
+
+    /* ---- Naive Bayes calculator (frequency table -> priors, likelihoods, posteriors) ---- */
+    V.nbayes = (el, cfg) => {
+        cfg = cfg || {};
+        head(el, 'Naïve Bayes calculator', 'Edit the counts. Each feature column holds how many customers in that class had the observed value. The calculator multiplies the prior by every likelihood, exactly as you would on paper.');
+        const st = cfg.data || { classes: ['Buy = Yes', 'Buy = No'], totals: [6, 4], feats: ['Promotion = Yes', 'Weekend = Yes'], counts: [[5, 4], [1, 3]] };
+        let laplace = false, kvals = 2;
+        const tbl = box(el); tbl.className = 'mtx';
+        const c = ctrls(el);
+        const lb = document.createElement('label'); lb.innerHTML = '<input type="checkbox"> <span>Laplace smoothing (+1)</span>'; c.appendChild(lb);
+        lb.querySelector('input').addEventListener('change', e => { laplace = e.target.checked; calc(); });
+        numIn(c, 'values per feature (k)', kvals, v => { kvals = v || 2; calc(); }, 1, 56);
+        const out = readout(el);
+        function build() {
+            tbl.innerHTML = `<table class="mini"><tr><th>Class</th><th>Total</th>${st.feats.map(f => `<th>${esc(f)}</th>`).join('')}</tr>` +
+                st.classes.map((cl, i) => `<tr><th>${esc(cl)}</th><td><input data-t="${i}" value="${st.totals[i]}"></td>${st.feats.map((_, j) => `<td><input data-i="${i}" data-j="${j}" value="${st.counts[i][j]}"></td>`).join('')}</tr>`).join('') + '</table>';
+            tbl.querySelectorAll('input').forEach(inp => inp.addEventListener('input', () => {
+                const v = parseFloat(inp.value) || 0;
+                if (inp.dataset.t != null) st.totals[+inp.dataset.t] = v; else st.counts[+inp.dataset.i][+inp.dataset.j] = v;
+                calc();
+            }));
+        }
+        function calc() {
+            const N = st.totals.reduce((a, b) => a + b, 0);
+            const lines = [], scores = [];
+            st.classes.forEach((cl, i) => {
+                const prior = st.totals[i] / N;
+                const likes = st.feats.map((_, j) => laplace ? (st.counts[i][j] + 1) / (st.totals[i] + kvals) : st.counts[i][j] / st.totals[i]);
+                const fr = st.feats.map((_, j) => laplace ? `(${st.counts[i][j]}+1)/(${st.totals[i]}+${kvals})` : `${st.counts[i][j]}/${st.totals[i]}`);
+                const s = likes.reduce((a, b) => a * b, prior); scores.push(s);
+                lines.push(`${cl}\n  prior P = ${st.totals[i]}/${N} = ${r3(prior)}\n  likelihoods: ${fr.join(' × ')} = ${likes.map(r3).join(' × ')}\n  score = ${r3(prior)} × ${likes.map(r3).join(' × ')} = ${fx(s, 5)}`);
+            });
+            const tot = scores.reduce((a, b) => a + b, 0), best = scores.indexOf(Math.max(...scores));
+            lines.push(`\nNormalised: ${st.classes.map((cl, i) => `P(${cl} | X) = ${pct(scores[i] / tot)}`).join('   ')}\nPrediction → ${st.classes[best]}`);
+            out.textContent = lines.join('\n');
+        }
+        build(); calc();
+    };
+
+    /* ---- Multi-layer perceptron forward pass (2 inputs, 2 hidden, 1 output) ---- */
+    V.mlp = (el, cfg) => {
+        head(el, 'MLP forward pass, step by step', 'Default values are from a past final (FIGURE Q2: two inputs, two hidden neurons, one output). Change any weight, bias or input; every intermediate value updates.');
+        const st = Object.assign({ x1: 0.5, x2: 0.8, w11: -4.8, w12: 4.6, w21: 5.1, w22: -5.2, b1: -2.6, b2: -3.2, v1: 5.9, v2: 5.2, bo: -2.7, act: 'sigmoid', sign: '+' }, cfg || {});
+        const cv = canvas(el, 640, 250);
+        const c1 = ctrls(el), c2 = ctrls(el), c3 = ctrls(el);
+        [['x1', 'x₁'], ['x2', 'x₂']].forEach(([k, l]) => numIn(c1, l, st[k], v => { st[k] = v; draw(); }, 'any', 64));
+        select(c1, 'activation', [['sigmoid', 'sigmoid'], ['relu', 'ReLU'], ['tanh', 'tanh'], ['step', 'step (≥0 → 1)']], st.act, v => { st.act = v; draw(); });
+        select(c1, 'net =', [['+', 'Σwx + θ'], ['-', 'Σwx − θ']], st.sign, v => { st.sign = v; draw(); });
+        [['w11', 'x₁→H₁'], ['w21', 'x₂→H₁'], ['b1', 'θH₁'], ['w12', 'x₁→H₂'], ['w22', 'x₂→H₂'], ['b2', 'θH₂']].forEach(([k, l]) => numIn(c2, l, st[k], v => { st[k] = v; draw(); }, 'any', 80));
+        [['v1', 'H₁→y'], ['v2', 'H₂→y'], ['bo', 'θy']].forEach(([k, l]) => numIn(c3, l, st[k], v => { st[k] = v; draw(); }, 'any', 80));
+        const out = readout(el);
+        const F = { sigmoid: z => 1 / (1 + Math.exp(-z)), relu: z => Math.max(0, z), tanh: Math.tanh, step: z => (z >= 0 ? 1 : 0) };
+        function draw() {
+            const f = F[st.act], sg = st.sign === '+' ? 1 : -1, s = sg > 0 ? '+' : '−';
+            const n1 = st.x1 * st.w11 + st.x2 * st.w21 + sg * st.b1, h1 = f(n1);
+            const n2 = st.x1 * st.w12 + st.x2 * st.w22 + sg * st.b2, h2 = f(n2);
+            const no = h1 * st.v1 + h2 * st.v2 + sg * st.bo, y = f(no);
+            const { ctx } = cv; cv.clear();
+            const P = { x1: [80, 70], x2: [80, 190], h1: [320, 70], h2: [320, 190], y: [560, 130] };
+            const ed = [['x1', 'h1', st.w11], ['x2', 'h1', st.w21], ['x1', 'h2', st.w12], ['x2', 'h2', st.w22], ['h1', 'y', st.v1], ['h2', 'y', st.v2]];
+            ed.forEach(([a, b, w]) => { line(ctx, P[a][0], P[a][1], P[b][0], P[b][1], w >= 0 ? PAL[0] : PAL[1], 1 + Math.min(4, Math.abs(w) / 1.5)); const mx = P[a][0] * .62 + P[b][0] * .38, my = P[a][1] * .62 + P[b][1] * .38; text(ctx, String(w), mx, my - 6, css('ink'), 'center', 11, 700); });
+            const node = (k, lab, val) => { dot(ctx, P[k][0], P[k][1], 26, css('surface'), css('ink-2') || css('muted')); text(ctx, lab, P[k][0], P[k][1] - 2, css('ink'), 'center', 13, 800); text(ctx, r3(val), P[k][0], P[k][1] + 14, PAL[2], 'center', 11, 700); };
+            node('x1', 'x₁', st.x1); node('x2', 'x₂', st.x2); node('h1', 'H₁', h1); node('h2', 'H₂', h2); node('y', 'y', y);
+            out.textContent =
+                `H₁: net = (${st.x1})(${st.w11}) + (${st.x2})(${st.w21}) ${s} ${st.b1 < 0 ? '(' + st.b1 + ')' : st.b1} = ${r3(n1)}   →  ${st.act}(${r3(n1)}) = ${fx(h1, 4)}\n` +
+                `H₂: net = (${st.x1})(${st.w12}) + (${st.x2})(${st.w22}) ${s} ${st.b2 < 0 ? '(' + st.b2 + ')' : st.b2} = ${r3(n2)}   →  ${st.act}(${r3(n2)}) = ${fx(h2, 4)}\n` +
+                `y : net = (${fx(h1, 4)})(${st.v1}) + (${fx(h2, 4)})(${st.v2}) ${s} ${st.bo < 0 ? '(' + st.bo + ')' : st.bo} = ${r3(no)}   →  ${st.act}(${r3(no)}) = ${fx(y, 4)}` +
+                (st.act === 'sigmoid' ? `\nOutput y = ${fx(y, 4)}  (${y >= 0.5 ? '≥' : '<'} 0.5 → class ${y >= 0.5 ? 1 : 0} if used as a classifier)` : '');
+        }
+        draw();
+    };
+
+    /* ---- KNN by hand: distance table, k nearest, vote ---- */
+    V.knncalc = (el, cfg) => {
+        head(el, 'KNN by hand: distance table', 'Default data is Test 2 Q12 (study hours, practice quizzes → Pass/Fail). Edit the rows (x1, x2, label per line), the query point and k.');
+        const ta = document.createElement('textarea'); ta.className = 'txt'; ta.rows = 5; ta.style.width = '100%'; ta.style.fontFamily = 'JetBrains Mono, monospace'; ta.style.fontSize = '13px';
+        ta.value = (cfg && cfg.rows) || 'P1: 1, 2, Fail\nP2: 4, 4, Pass\nP3: 2, 3, Fail\nP4: 6, 5, Pass\nP5: 3, 5, Pass'; ta.setAttribute('aria-label', 'Training rows'); el.appendChild(ta);
+        const c = ctrls(el); let q = (cfg && cfg.q) || [3, 3], k = (cfg && cfg.k) || 3, metric = 'euclid';
+        textIn(c, 'query X =', q.join(', '), v => { const n = nums(v); if (n.length >= 2) { q = n; calc(); } }, 90);
+        numIn(c, 'k', k, v => { k = Math.max(1, v | 0); calc(); }, 1, 56);
+        select(c, 'distance', [['euclid', 'Euclidean'], ['manhattan', 'Manhattan']], metric, v => { metric = v; calc(); });
+        ta.addEventListener('input', calc);
+        const tb = box(el); tb.className = 'mtx'; const out = readout(el);
+        function calc() {
+            const rows = ta.value.split('\n').map(l => l.trim()).filter(Boolean).map((l, i) => {
+                let name = 'R' + (i + 1), rest = l; const m = l.match(/^([^:]+):(.*)$/); if (m) { name = m[1].trim(); rest = m[2]; }
+                const parts = rest.split(',').map(s => s.trim()); const lab = parts.pop(); const x = parts.map(Number);
+                return { name, x, lab };
+            }).filter(r => r.x.length === q.length && r.x.every(Number.isFinite));
+            rows.forEach(r => {
+                const diffs = r.x.map((v, j) => v - q[j]);
+                r.d = metric === 'euclid' ? Math.sqrt(diffs.reduce((a, b) => a + b * b, 0)) : diffs.reduce((a, b) => a + Math.abs(b), 0);
+                r.work = metric === 'euclid' ? `√(${diffs.map(d => `(${d})²`).join(' + ')}) = √${r3(diffs.reduce((a, b) => a + b * b, 0))}` : diffs.map(d => `|${d}|`).join(' + ');
+            });
+            const sorted = rows.slice().sort((a, b) => a.d - b.d), near = sorted.slice(0, k);
+            tb.innerHTML = `<table class="mini"><tr><th>Row</th><th>Features</th><th>Label</th><th>Working</th><th>Distance</th><th>Rank</th></tr>${rows.map(r => { const rk = sorted.indexOf(r) + 1; return `<tr><td>${esc(r.name)}</td><td>(${r.x.join(', ')})</td><td>${esc(r.lab)}</td><td style="text-align:left">${r.work}</td><td class="${rk <= k ? 'hit' : ''}">${r3(r.d)}</td><td>${rk}</td></tr>`; }).join('')}</table>`;
+            const votes = {}; near.forEach(r => { votes[r.lab] = (votes[r.lab] || 0) + 1; });
+            const top = Object.entries(votes).sort((a, b) => b[1] - a[1]);
+            const tie = top.length > 1 && top[0][1] === top[1][1];
+            out.textContent = `k = ${k} nearest: ${near.map(r => `${r.name} (${r3(r.d)}, ${r.lab})`).join(', ')}\nVotes: ${top.map(([l, n]) => `${l} ${n}`).join(' · ')}  →  predict ${tie ? 'TIE (use odd k or distance weighting)' : top[0][0].toUpperCase()}`;
+        }
+        calc();
+    };
+
+    /* ---- Binary confusion matrix -> every metric ---- */
+    V.cmatrix = (el, cfg) => {
+        head(el, 'Confusion-matrix metric calculator', 'Type the four counts. Default is the Lecture 11 fraud example (positive = fraud).');
+        const st = Object.assign({ tp: 30, fn: 10, fp: 5, tn: 55 }, cfg || {});
+        const tb = box(el); tb.className = 'mtx';
+        tb.innerHTML = `<table class="mini"><tr><th></th><th>Predicted +</th><th>Predicted −</th></tr>
+            <tr><th>Actual +</th><td>TP <input data-k="tp" value="${st.tp}"></td><td>FN <input data-k="fn" value="${st.fn}"></td></tr>
+            <tr><th>Actual −</th><td>FP <input data-k="fp" value="${st.fp}"></td><td>TN <input data-k="tn" value="${st.tn}"></td></tr></table>`;
+        tb.querySelectorAll('input').forEach(i => i.addEventListener('input', () => { st[i.dataset.k] = parseFloat(i.value) || 0; calc(); }));
+        const out = readout(el);
+        function calc() {
+            const { tp, fn, fp, tn } = st, N = tp + fn + fp + tn;
+            const acc = (tp + tn) / N, P = tp / (tp + fp), R = tp / (tp + fn), sp = tn / (tn + fp), npv = tn / (tn + fn), f1 = 2 * tp / (2 * tp + fp + fn), fpr = fp / (fp + tn);
+            out.textContent =
+                `N = ${N}   actual positives = ${tp + fn}   actual negatives = ${fp + tn}${(tp + fn) / N < 0.2 || (tp + fn) / N > 0.8 ? '   ⚠ imbalanced' : ''}\n` +
+                `Accuracy    = (TP+TN)/N        = (${tp}+${tn})/${N} = ${pct(acc)}\n` +
+                `Precision   = TP/(TP+FP)       = ${tp}/${tp + fp} = ${pct(P)}\n` +
+                `Recall/TPR  = TP/(TP+FN)       = ${tp}/${tp + fn} = ${pct(R)}\n` +
+                `Specificity = TN/(TN+FP)       = ${tn}/${tn + fp} = ${pct(sp)}\n` +
+                `FPR         = FP/(FP+TN)       = ${fp}/${fp + tn} = ${pct(fpr)}\n` +
+                `NPV         = TN/(TN+FN)       = ${tn}/${tn + fn} = ${pct(npv)}\n` +
+                `F1          = 2TP/(2TP+FP+FN)  = ${2 * tp}/${2 * tp + fp + fn} = ${pct(f1)}`;
+        }
+        calc();
+    };
+
+    /* ---- Multi-class confusion matrix ---- */
+    V.cm3 = (el, cfg) => {
+        head(el, 'Multi-class confusion matrix', 'Rows = actual, columns = predicted. Default is a past final (TABLE Q5: Horse / Zebra / Dog). Diagonal cells are correct predictions.');
+        const st = cfg || { labels: ['Horse', 'Zebra', 'Dog'], m: [[14, 5, 2], [1, 15, 5], [1, 0, 20]] };
+        const tb = box(el); tb.className = 'mtx'; const out = readout(el);
+        function build() {
+            tb.innerHTML = `<table class="mini"><tr><th>Actual ↓ / Pred →</th>${st.labels.map(l => `<th>${esc(l)}</th>`).join('')}<th>Row total</th></tr>` +
+                st.labels.map((l, i) => `<tr><th>${esc(l)}</th>${st.labels.map((_, j) => `<td class="${i === j ? 'hit' : ''}"><input data-i="${i}" data-j="${j}" value="${st.m[i][j]}"></td>`).join('')}<td data-row="${i}"></td></tr>`).join('') + `</table>`;
+            tb.querySelectorAll('input').forEach(i => i.addEventListener('input', () => { st.m[+i.dataset.i][+i.dataset.j] = parseFloat(i.value) || 0; calc(); }));
+        }
+        function calc() {
+            const n = st.labels.length, rows = st.m.map(r => r.reduce((a, b) => a + b, 0)), cols = st.labels.map((_, j) => st.m.reduce((a, r) => a + r[j], 0));
+            const N = rows.reduce((a, b) => a + b, 0), diag = st.m.reduce((a, r, i) => a + r[i], 0);
+            rows.forEach((v, i) => { tb.querySelector(`[data-row="${i}"]`).textContent = v; });
+            const spread = Math.max(...rows) / Math.max(1, Math.min(...rows));
+            let s = `Accuracy = (${st.m.map((r, i) => r[i]).join(' + ')}) / ${N} = ${diag}/${N} = ${pct(diag / N)}\n`;
+            s += `Class sizes (actual): ${st.labels.map((l, i) => `${l} ${rows[i]}`).join(', ')}  →  ${spread <= 1.5 ? 'roughly BALANCED' : 'IMBALANCED'} (largest/smallest = ${r3(spread)})\n\nPer class (one-vs-rest):`;
+            let mf = 0;
+            st.labels.forEach((l, i) => {
+                const tp = st.m[i][i], P = tp / cols[i], R = tp / rows[i], F = 2 * P * R / (P + R); mf += F / n;
+                s += `\n  ${l.padEnd(8)} precision = ${tp}/${cols[i]} = ${pct(P)}   recall = ${tp}/${rows[i]} = ${pct(R)}   F1 = ${pct(F)}`;
+            });
+            out.textContent = s + `\n  Macro-average F1 = ${pct(mf)}`;
+        }
+        build(); calc();
+    };
+
+    /* ---- ROC curve from scored examples ---- */
+    V.roc = (el, cfg) => {
+        head(el, 'Build the ROC curve from scores', 'Each line: score, actual (1 = positive, 0 = negative). Default is the Lecture 11 example. Slide the threshold: every example with score ≥ threshold is predicted positive.');
+        const ta = document.createElement('textarea'); ta.className = 'txt'; ta.rows = 3; ta.style.width = '100%'; ta.style.fontFamily = 'JetBrains Mono, monospace'; ta.style.fontSize = '13px';
+        ta.value = (cfg && cfg.data) || '0.95, 1\n0.80, 0\n0.70, 1\n0.30, 0\n0.20, 1'; ta.setAttribute('aria-label', 'Scores and labels'); el.appendChild(ta);
+        const cv = canvas(el, 640, 300), c = ctrls(el), out = readout(el);
+        let th = 0.5;
+        slider(c, 'threshold', 0, 1, 0.01, th, v => { th = v; draw(); }, v => v.toFixed(2));
+        ta.addEventListener('input', draw);
+        function draw() {
+            const ex = ta.value.split('\n').map(nums).filter(a => a.length >= 2).map(([s, y]) => ({ s, y: y ? 1 : 0 })).sort((a, b) => b.s - a.s);
+            const P = ex.filter(e => e.y).length, Nn = ex.length - P;
+            const pts = [[0, 0]]; let tp = 0, fp = 0;
+            ex.forEach(e => { if (e.y) tp++; else fp++; pts.push([Nn ? fp / Nn : 0, P ? tp / P : 0]); });
+            let auc = 0; for (let i = 1; i < pts.length; i++) auc += (pts[i][0] - pts[i - 1][0]) * (pts[i][1] + pts[i - 1][1]) / 2;
+            const TP = ex.filter(e => e.s >= th && e.y).length, FP = ex.filter(e => e.s >= th && !e.y).length;
+            const cur = [Nn ? FP / Nn : 0, P ? TP / P : 0];
+            cv.clear(); const A = axes(cv, [0, 1], [0, 1], { xl: 'FPR', yl: 'TPR', m: { l: 44, r: 200 } }); const { ctx } = cv;
+            line(ctx, A.X(0), A.Y(0), A.X(1), A.Y(1), css('muted'), 1.2, [5, 5]);
+            ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(A.X(x), A.Y(y)) : ctx.moveTo(A.X(x), A.Y(y))); ctx.strokeStyle = PAL[0]; ctx.lineWidth = 2.5; ctx.stroke();
+            pts.forEach(([x, y]) => dot(ctx, A.X(x), A.Y(y), 3.5, PAL[0]));
+            dot(ctx, A.X(cur[0]), A.Y(cur[1]), 7, null, PAL[1]);
+            ex.forEach((e, i) => text(ctx, `${e.s.toFixed(2)}  ${e.y ? 'Pos' : 'Neg'}  ${e.s >= th ? '→ +' : '→ −'}`, cv.w - 190, 24 + i * 17, e.s >= th ? PAL[1] : css('muted'), 'left', 12, 700));
+            out.textContent = `ROC points (FPR, TPR) in score order: ${pts.map(p => `(${r3(p[0])}, ${r3(p[1])})`).join(' ')}\n` +
+                `At threshold ${th.toFixed(2)}: TP = ${TP}, FP = ${FP}  →  TPR = ${TP}/${P} = ${r3(cur[1])}, FPR = ${FP}/${Nn} = ${r3(cur[0])}  (red ring)\n` +
+                `AUC (trapezoids) = ${r3(auc)}   ${auc >= 0.9 ? 'excellent' : auc >= 0.7 ? 'good' : auc > 0.5 ? 'weak' : 'no better than chance'}`;
+        }
+        draw();
+    };
+
+    /* ---- Regression metrics ---- */
+    V.regmetrics = (el, cfg) => {
+        head(el, 'Regression metrics calculator', 'Enter actual and predicted values (same length). Default is the Lecture 11 practice question.');
+        const c = ctrls(el); let ys = nums((cfg && cfg.y) || '10, 20, 30'), ps = nums((cfg && cfg.p) || '12, 18, 33');
+        textIn(c, 'actual y', ys.join(', '), v => { ys = nums(v); calc(); });
+        textIn(c, 'predicted ŷ', ps.join(', '), v => { ps = nums(v); calc(); });
+        const tb = box(el); tb.className = 'mtx'; const out = readout(el);
+        function calc() {
+            const n = Math.min(ys.length, ps.length); if (!n) { out.textContent = 'Enter numbers.'; tb.innerHTML = ''; return; }
+            const y = ys.slice(0, n), p = ps.slice(0, n), mean = y.reduce((a, b) => a + b, 0) / n;
+            const e = y.map((v, i) => v - p[i]);
+            const sse = e.reduce((a, b) => a + b * b, 0), sst = y.reduce((a, v) => a + (v - mean) ** 2, 0);
+            const mae = e.reduce((a, b) => a + Math.abs(b), 0) / n, mse = sse / n;
+            const mape = y.some(v => v === 0) ? NaN : y.reduce((a, v, i) => a + Math.abs(e[i] / v), 0) / n * 100;
+            tb.innerHTML = `<table class="mini"><tr><th>y</th><th>ŷ</th><th>e = y − ŷ</th><th>|e|</th><th>e²</th><th>|e/y|</th><th>(y − ȳ)²</th></tr>${y.map((v, i) => `<tr><td>${v}</td><td>${p[i]}</td><td>${r3(e[i])}</td><td>${r3(Math.abs(e[i]))}</td><td>${r3(e[i] ** 2)}</td><td>${v ? pct(Math.abs(e[i] / v)) : '÷0'}</td><td>${r3((v - mean) ** 2)}</td></tr>`).join('')}
+                <tr><th colspan="3">Σ</th><th>${r3(e.reduce((a, b) => a + Math.abs(b), 0))}</th><th>${r3(sse)}</th><th></th><th>${r3(sst)}</th></tr></table>`;
+            out.textContent = `ȳ = ${r3(mean)}\nMAE  = Σ|e|/n = ${r3(mae)}\nMSE  = Σe²/n = ${r3(sse)}/${n} = ${r3(mse)}\nRMSE = √MSE = ${r3(Math.sqrt(mse))}\nMAPE = mean|e/y| × 100 = ${Number.isFinite(mape) ? mape.toFixed(2) + '%' : 'undefined (an actual value is 0)'}\nR²   = 1 − SSE/SST = 1 − ${r3(sse)}/${r3(sst)} = ${sst ? r3(1 - sse / sst) : 'undefined (all y equal)'}`;
+        }
+        calc();
+    };
+
+    /* ---- Cluster validation: silhouette and V-measure ---- */
+    V.clustereval = el => {
+        head(el, 'Cluster validation calculator', 'Silhouette for one sample (internal, no labels needed) and V-measure (external, needs true labels).');
+        const c1 = ctrls(el), o1 = readout(el), c2 = ctrls(el), o2 = readout(el);
+        let a = 2, b = 5, H = 0.9, C = 0.8;
+        slider(c1, 'a (own cluster)', 0, 10, 0.1, a, v => { a = v; s1(); }, v => v.toFixed(1));
+        slider(c1, 'b (nearest other)', 0, 10, 0.1, b, v => { b = v; s1(); }, v => v.toFixed(1));
+        slider(c2, 'homogeneity H', 0, 1, 0.01, H, v => { H = v; s2(); }, v => v.toFixed(2));
+        slider(c2, 'completeness C', 0, 1, 0.01, C, v => { C = v; s2(); }, v => v.toFixed(2));
+        function s1() { const m = Math.max(a, b), s = m ? (b - a) / m : 0; o1.textContent = `s = (b − a) / max(a, b) = (${b.toFixed(1)} − ${a.toFixed(1)}) / ${m.toFixed(1)} = ${r3(s)}\n${s > 0.5 ? 'well placed: much closer to its own cluster' : s > 0 ? 'placed correctly but near a boundary' : s === 0 ? 'on the boundary between two clusters' : 'probably in the WRONG cluster (closer to another one)'}`; }
+        function s2() { const v = H + C ? 2 * H * C / (H + C) : 0; o2.textContent = `V = 2HC / (H + C) = 2(${H.toFixed(2)})(${C.toFixed(2)}) / (${H.toFixed(2)} + ${C.toFixed(2)}) = ${r3(v)}\nHigh H only: every cluster is pure (one point per cluster gets H = 1).\nHigh C only: every class sits in one cluster (one giant cluster gets C = 1). V needs both.`; }
+        s1(); s2();
+    };
+
+    /* ---- Hold-out, k-fold and LOOCV ---- */
+    V.kfold = el => {
+        head(el, 'Hold-out vs k-fold vs leave-one-out', 'Choose the strategy and sizes. Each row is one training run: blue = train, orange = validation.');
+        const st = { n: 20, k: 5, mode: 'kfold', hold: 0.2 };
+        const c = ctrls(el);
+        select(c, 'strategy', [['holdout', 'Hold-out'], ['kfold', 'K-fold'], ['loo', 'Leave-one-out']], st.mode, v => { st.mode = v; draw(); });
+        slider(c, 'samples n', 6, 30, 1, st.n, v => { st.n = v; draw(); });
+        slider(c, 'k', 2, 10, 1, st.k, v => { st.k = v; draw(); });
+        slider(c, 'hold-out %', 10, 40, 5, st.hold * 100, v => { st.hold = v / 100; draw(); });
+        const cv = canvas(el, 640, 250), out = readout(el);
+        function draw() {
+            const n = st.n, runs = st.mode === 'holdout' ? 1 : st.mode === 'loo' ? n : Math.min(st.k, n);
+            cv.clear(); const { ctx } = cv; const cw = (cv.w - 90) / n, rh = Math.min(40, (cv.h - 20) / runs - 3);
+            for (let r = 0; r < runs; r++) {
+                for (let i = 0; i < n; i++) {
+                    let val;
+                    if (st.mode === 'holdout') val = i >= Math.round(n * (1 - st.hold));
+                    else if (st.mode === 'loo') val = i === r;
+                    else { const size = Math.floor(n / runs), extra = n % runs; const start = r * size + Math.min(r, extra), end = start + size + (r < extra ? 1 : 0); val = i >= start && i < end; }
+                    ctx.fillStyle = val ? PAL[3] : PAL[0]; ctx.globalAlpha = val ? 1 : .55;
+                    ctx.fillRect(80 + i * cw + 1, 10 + r * (rh + 3), cw - 2, rh); ctx.globalAlpha = 1;
+                }
+                if (rh >= 9) text(ctx, st.mode === 'holdout' ? 'single split' : `run ${r + 1}`, 72, 10 + r * (rh + 3) + rh * .7, css('muted'), 'right', 11, 700);
+            }
+            const msg = {
+                holdout: `Hold-out: train once on ${Math.round(n * (1 - st.hold))} samples, validate on ${n - Math.round(n * (1 - st.hold))}. Fast, but the score depends on which rows happened to land in the validation set.`,
+                kfold: `${runs}-fold: ${runs} training runs. Every sample is used for validation exactly once and for training ${runs - 1} times. Report the MEAN (and spread) of the ${runs} validation scores.`,
+                loo: `Leave-one-out = k-fold with k = n = ${n}: ${n} training runs, each validating on ONE sample. Nearly unbiased and uses almost all the data, but very expensive for large n.`
+            }[st.mode];
+            out.textContent = msg;
+        }
+        draw();
+    };
+
+    /* ---- Bias-variance trade-off ---- */
+    V.biasvar = el => {
+        head(el, 'Bias–variance trade-off', 'Move model complexity. Training error keeps falling; validation error is U-shaped. The best model sits at the bottom of the U.');
+        const cv = canvas(el, 640, 290), c = ctrls(el), out = readout(el); let cx = 0.5;
+        slider(c, 'model complexity', 0, 1, 0.01, cx, v => { cx = v; draw(); }, v => v.toFixed(2));
+        const bias = x => 0.9 * Math.exp(-3.2 * x) + 0.05, vari = x => 0.04 + 0.85 * x ** 3, noise = 0.08;
+        const train = x => 0.95 * Math.exp(-3.6 * x) + 0.02, val = x => bias(x) + vari(x) + noise;
+        function draw() {
+            cv.clear(); const A = axes(cv, [0, 1], [0, 1.2], { xl: 'complexity →', xt: [0, 0.5, 1], yt: [0, 0.5, 1] }); const { ctx } = cv;
+            const curve = (f, col, w, dash) => { ctx.beginPath(); for (let i = 0; i <= 100; i++) { const x = i / 100; i ? ctx.lineTo(A.X(x), A.Y(f(x))) : ctx.moveTo(A.X(x), A.Y(f(x))); } ctx.setLineDash(dash || []); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); ctx.setLineDash([]); };
+            let best = 0, bv = 9; for (let i = 0; i <= 100; i++) { const v = val(i / 100); if (v < bv) { bv = v; best = i / 100; } }
+            ctx.fillStyle = PAL[0]; ctx.globalAlpha = .07; ctx.fillRect(A.X(0), A.Y(1.2), A.X(best) - A.X(0), A.Y(0) - A.Y(1.2)); ctx.fillStyle = PAL[1]; ctx.fillRect(A.X(best), A.Y(1.2), A.X(1) - A.X(best), A.Y(0) - A.Y(1.2)); ctx.globalAlpha = 1;
+            text(ctx, 'UNDERFIT · high bias, low variance', A.X(0.02), A.Y(1.12), PAL[0], 'left', 11, 800);
+            text(ctx, 'OVERFIT · low bias, high variance', A.X(0.98), A.Y(1.12), PAL[1], 'right', 11, 800);
+            curve(bias, PAL[4], 1.5, [4, 4]); curve(vari, PAL[3], 1.5, [4, 4]);
+            curve(train, PAL[2], 2.5); curve(val, PAL[1], 2.5);
+            line(ctx, A.X(cx), A.Y(0), A.X(cx), A.Y(1.2), css('ink'), 1.2);
+            [[train, PAL[2]], [val, PAL[1]]].forEach(([f, col]) => dot(ctx, A.X(cx), A.Y(f(cx)), 5, col));
+            text(ctx, 'training error', A.X(0.75), A.Y(train(0.75)) + 16, PAL[2], 'center', 11, 700);
+            text(ctx, 'validation error', A.X(0.84), A.Y(val(0.84)) - 8, PAL[1], 'right', 11, 700);
+            text(ctx, 'bias²', A.X(0.12), A.Y(bias(0.12)) - 6, PAL[4], 'left', 11, 700);
+            text(ctx, 'variance', A.X(0.9), A.Y(vari(0.9)) + 14, PAL[3], 'right', 11, 700);
+            const gap = val(cx) - train(cx);
+            const zone = cx < best - 0.08 ? 'UNDERFITTING: both errors high and close together → high bias. Fix: more complex model, more/better features, train longer, less regularisation.' : cx > best + 0.08 ? 'OVERFITTING: training error low, validation error rising, big gap → high variance. Fix: more data, regularisation, dropout, early stopping, simpler model, feature selection, cross-validation.' : 'SWEET SPOT: lowest validation error. Bias and variance are balanced.';
+            out.textContent = `training error = ${r3(train(cx))}   validation error = ${r3(val(cx))}   gap = ${r3(gap)}\nbias² = ${r3(bias(cx))}   variance = ${r3(vari(cx))}   irreducible noise = ${noise}\n${zone}`;
+        }
+        draw();
+    };
+
+    /* ---- Epsilon-greedy on a 3-armed bandit ---- */
+    V.egreedy = el => {
+        head(el, 'ε-greedy: explore vs exploit', 'Three slot machines with hidden average rewards 0.3, 0.5 and 0.8. With probability ε the agent explores (random arm); otherwise it exploits its current best estimate.');
+        const cv = canvas(el, 640, 220), c = ctrls(el), out = readout(el);
+        let eps = 0.1, seed = 1, steps = 300;
+        slider(c, 'ε', 0, 1, 0.01, eps, v => { eps = v; run(); }, v => v.toFixed(2));
+        slider(c, 'steps', 20, 1000, 10, steps, v => { steps = v; run(); });
+        button(c, 'New random run', () => { seed++; run(); });
+        const TRUE = [0.3, 0.5, 0.8];
+        function run() {
+            const r = rng(seed * 97), Q = [0, 0, 0], N = [0, 0, 0]; let explore = 0, total = 0; const avg = [];
+            for (let t = 0; t < steps; t++) {
+                let a; if (r() < eps) { a = Math.floor(r() * 3); explore++; } else { const m = Math.max(...Q); const ties = [0, 1, 2].filter(i => Q[i] === m); a = ties[Math.floor(r() * ties.length)]; }
+                const rew = r() < TRUE[a] ? 1 : 0; N[a]++; Q[a] += (rew - Q[a]) / N[a]; total += rew; avg.push(total / (t + 1));
+            }
+            cv.clear(); const A = axes(cv, [0, steps], [0, 1], { xl: 'step', yl: 'average reward' }); const { ctx } = cv;
+            line(ctx, A.X(0), A.Y(0.8), A.X(steps), A.Y(0.8), PAL[2], 1, [5, 4]); text(ctx, 'best possible 0.8', A.X(steps) - 4, A.Y(0.8) - 5, PAL[2], 'right', 11, 700);
+            ctx.beginPath(); avg.forEach((v, i) => i ? ctx.lineTo(A.X(i), A.Y(v)) : ctx.moveTo(A.X(i), A.Y(v))); ctx.strokeStyle = PAL[0]; ctx.lineWidth = 2; ctx.stroke();
+            out.textContent = `explored ${explore} times, exploited ${steps - explore} times\nestimated Q = [${Q.map(v => v.toFixed(2)).join(', ')}]  (true [0.3, 0.5, 0.8])   pulls = [${N.join(', ')}]\naverage reward = ${(total / steps).toFixed(3)}   ${eps === 0 ? '← ε = 0 can lock onto a poor arm forever' : eps > 0.5 ? '← too much exploring wastes pulls on bad arms' : ''}`;
+        }
+        run();
+    };
+
+    /* ---- Random forest: bootstrap + vote ---- */
+    V.forest = el => {
+        head(el, 'Random forest: bootstrap samples and the vote', 'Each tree trains on a bootstrap sample (n rows drawn WITH replacement) and a random subset of features. Rows never drawn are that tree\'s out-of-bag (OOB) rows.');
+        const c = ctrls(el), out = readout(el); let seed = 4, T = 5;
+        slider(c, 'trees', 1, 15, 2, T, v => { T = v; run(); });
+        button(c, 'Resample', () => { seed++; run(); }, true);
+        const feats = ['temp', 'humidity', 'density', 'rain', 'mentions'];
+        function run() {
+            const r = rng(seed * 31), n = 10, lines = []; const votes = { Outbreak: 0, Normal: 0 };
+            for (let t = 0; t < T; t++) {
+                const s = Array.from({ length: n }, () => 1 + Math.floor(r() * n));
+                const oob = Array.from({ length: n }, (_, i) => i + 1).filter(i => !s.includes(i));
+                const fs = feats.slice().sort(() => r() - .5).slice(0, 2);
+                const v = r() < 0.64 ? 'Outbreak' : 'Normal'; votes[v]++;
+                lines.push(`Tree ${String(t + 1).padStart(2)}: rows [${s.sort((a, b) => a - b).join(',')}]  OOB [${oob.join(',') || '–'}]  features {${fs.join(', ')}}  → votes ${v}`);
+            }
+            const win = votes.Outbreak >= votes.Normal ? 'Outbreak' : 'Normal';
+            out.textContent = lines.join('\n') + `\n\nMajority vote: Outbreak ${votes.Outbreak}, Normal ${votes.Normal}  →  ${win.toUpperCase()}\n(For regression, the forest AVERAGES the trees' numeric predictions instead.)`;
+        }
+        run();
+    };
+
+    /* ---- SVM: margin of a separating line ---- */
+    V.svm = el => {
+        head(el, 'Maximum-margin hyperplane', 'Rotate and shift the line. The margin is the distance from the line to the closest point of either class. SVM picks the line with the WIDEST margin; the closest points are the support vectors.');
+        const cv = canvas(el, 640, 300), c = ctrls(el), out = readout(el);
+        const A0 = [[2, 6.5], [3, 8], [1.5, 8.5], [2.5, 4.8], [1, 6], [3.6, 6.8]], B0 = [[6.5, 3], [7.5, 4.5], [8, 2], [6, 1.5], [8.5, 5.5], [5.6, 4]];
+        let ang = 45, off = 0;
+        slider(c, 'angle', 0, 179, 1, ang, v => { ang = v; draw(); }, v => v + '°');
+        slider(c, 'shift', -3, 3, 0.05, off, v => { off = v; draw(); }, v => v.toFixed(2));
+        button(c, 'Find max margin', () => {
+            let best = [-1, 0, 0];
+            for (let a = 0; a < 180; a += 0.5) for (let o = -3; o <= 3; o += 0.02) { const m = margin(a, o); if (m.ok && m.m > best[0]) best = [m.m, a, o]; }
+            ang = best[1]; off = best[2]; el.querySelectorAll('input[type=range]')[0].value = ang; el.querySelectorAll('input[type=range]')[1].value = off;
+            el.querySelectorAll('.ctrls output')[0].textContent = ang + '°'; el.querySelectorAll('.ctrls output')[1].textContent = off.toFixed(2); draw();
+        }, true);
+        function margin(a, o) {
+            const t = a * Math.PI / 180, nx = -Math.sin(t), ny = Math.cos(t), c0 = nx * 5 + ny * 5 + o;
+            const dA = A0.map(([x, y]) => nx * x + ny * y - c0), dB = B0.map(([x, y]) => nx * x + ny * y - c0);
+            const ok = (dA.every(d => d > 0) && dB.every(d => d < 0)) || (dA.every(d => d < 0) && dB.every(d => d > 0));
+            const all = dA.concat(dB).map(Math.abs); return { ok, m: Math.min(...all), nx, ny, c0, all };
+        }
+        function draw() {
+            cv.clear(); const A = axes(cv, [0, 10], [0, 10], { grid: false }); const { ctx } = cv;
+            const m = margin(ang, off), t = ang * Math.PI / 180, dx = Math.cos(t), dy = Math.sin(t);
+            const px = m.nx * m.c0, py = m.ny * m.c0;
+            const seg = (s, col, w, dash) => line(ctx, A.X(px + m.nx * s - dx * 20), A.Y(py + m.ny * s - dy * 20), A.X(px + m.nx * s + dx * 20), A.Y(py + m.ny * s + dy * 20), col, w, dash);
+            if (m.ok) { seg(m.m, css('muted'), 1.2, [5, 5]); seg(-m.m, css('muted'), 1.2, [5, 5]); }
+            seg(0, m.ok ? PAL[2] : PAL[1], 2.5);
+            const all = A0.concat(B0);
+            all.forEach(([x, y], i) => { const sv = m.ok && Math.abs(m.all[i] - m.m) < 0.03; dot(ctx, A.X(x), A.Y(y), 6, i < A0.length ? PAL[0] : PAL[3], sv ? css('ink') : null); });
+            out.textContent = m.ok ? `Separates the classes. Margin (half-width) = ${r3(m.m)} → full street width = ${r3(2 * m.m)}. Ringed points are the support vectors.` : 'This line misclassifies at least one point (not a valid hard-margin separator). A soft-margin SVM would allow it with a penalty C.';
+        }
+        draw();
+    };
+
+    /* ---- Date-time feature extraction ---- */
+    V.datefeat = el => {
+        head(el, 'Date & time feature extractor', 'Type a timestamp. These are the features you would engineer from one date-time column.');
+        const c = ctrls(el); let v = '2026-04-19 09:30';
+        textIn(c, 'timestamp', v, x => { v = x; calc(); }, 170);
+        const out = readout(el);
+        function calc() {
+            const d = new Date(v.replace(' ', 'T'));
+            if (isNaN(d)) { out.textContent = 'Use the form YYYY-MM-DD HH:MM'; return; }
+            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            const h = d.getHours(), start = new Date(d.getFullYear(), 0, 1), doy = Math.floor((d - start) / 864e5) + 1;
+            const part = h < 6 ? 'night' : h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening';
+            const utc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), h, d.getMinutes());
+            out.textContent = `DATE-BASED\n  year = ${d.getFullYear()}   month = ${d.getMonth() + 1}   day = ${d.getDate()}   quarter = Q${Math.floor(d.getMonth() / 3) + 1}\n  day of week = ${(d.getDay() + 6) % 7} (${days[d.getDay()]}, Mon = 0)   weekend = ${d.getDay() === 0 || d.getDay() === 6}   day of year = ${doy}\n` +
+                `TIME-BASED\n  hour = ${h}   minute = ${d.getMinutes()}   part of day (binned) = ${part}\n` +
+                `CONTINUOUS\n  epoch seconds (as UTC) = ${utc / 1000}   Gregorian ordinal ≈ ${Math.floor(utc / 864e5) + 719163}\n` +
+                `CYCLICAL (optional)\n  hour_sin = ${r3(Math.sin(2 * Math.PI * h / 24))}   hour_cos = ${r3(Math.cos(2 * Math.PI * h / 24))}   (23:00 and 00:00 end up close together)`;
+        }
+        calc();
+    };
+
+    /* ---- RGB -> grayscale ---- */
+    V.grayscale = el => {
+        head(el, 'RGB pixel → grayscale intensity', 'One pixel has three channel values (0–1). Grayscale keeps a single weighted intensity: Y = 0.2125 R + 0.7154 G + 0.0721 B (the weights used in the lecture).');
+        const c = ctrls(el), sw = box(el), out = readout(el); const st = { r: 0.8, g: 0.4, b: 0.1 };
+        sw.style.cssText = 'display:flex;gap:12px;margin-top:10px';
+        ['r', 'g', 'b'].forEach(k => slider(c, k.toUpperCase(), 0, 1, 0.01, st[k], v => { st[k] = v; calc(); }, v => v.toFixed(2)));
+        function calc() {
+            const Y = 0.2125 * st.r + 0.7154 * st.g + 0.0721 * st.b, to = v => Math.round(v * 255);
+            sw.innerHTML = `<div style="flex:1;height:54px;border-radius:10px;background:rgb(${to(st.r)},${to(st.g)},${to(st.b)});display:grid;place-items:center;color:#fff;font-weight:800;text-shadow:0 1px 2px #000">colour</div><div style="flex:1;height:54px;border-radius:10px;background:rgb(${to(Y)},${to(Y)},${to(Y)});display:grid;place-items:center;color:${Y > .5 ? '#000' : '#fff'};font-weight:800">grayscale</div>`;
+            out.textContent = `Y = 0.2125(${st.r.toFixed(2)}) + 0.7154(${st.g.toFixed(2)}) + 0.0721(${st.b.toFixed(2)}) = ${r3(Y)}\nShape change: (H, W, 3) → (H, W). A 32×32×3 image (3,072 values) becomes 32×32 (1,024 values).`;
+        }
+        calc();
+    };
+
+    /* ---- Taxi-v3 state encoder ---- */
+    V.taxienc = el => {
+        head(el, 'Taxi-v3 state encoder', 'state = ((row × 5 + col) × 5 + passenger) × 4 + destination. Locations: R = 0, G = 1, Y = 2, B = 3; passenger index 4 means "in the taxi".');
+        const c = ctrls(el), out = readout(el); const st = { row: 3, col: 1, p: 2, d: 0 };
+        slider(c, 'taxi row', 0, 4, 1, st.row, v => { st.row = v; calc(); });
+        slider(c, 'taxi col', 0, 4, 1, st.col, v => { st.col = v; calc(); });
+        slider(c, 'passenger', 0, 4, 1, st.p, v => { st.p = v; calc(); }, v => ['R', 'G', 'Y', 'B', 'in taxi'][v]);
+        slider(c, 'destination', 0, 3, 1, st.d, v => { st.d = v; calc(); }, v => 'RGYB'[v]);
+        function calc() {
+            const a = st.row * 5 + st.col, b = a * 5 + st.p, s = b * 4 + st.d;
+            out.textContent = `((${st.row} × 5 + ${st.col}) × 5 + ${st.p}) × 4 + ${st.d}\n= (${a} × 5 + ${st.p}) × 4 + ${st.d}\n= ${b} × 4 + ${st.d}\n= state ${s}   (one of 5 × 5 × 5 × 4 = 500 states; this is the row index in the 500 × 6 Q-table)`;
+        }
+        calc();
+    };
+
+    /* ---- Variance threshold filter ---- */
+    V.variance = el => {
+        head(el, 'Variance-threshold filter', 'Each line is one feature: name: values. Features whose variance is below the threshold carry almost no information and are dropped (an unsupervised filter method).');
+        const ta = document.createElement('textarea'); ta.className = 'txt'; ta.rows = 4; ta.style.width = '100%'; ta.style.fontFamily = 'JetBrains Mono, monospace'; ta.style.fontSize = '13px';
+        ta.value = 'is_member: 1, 1, 1, 1, 1, 0\nhas_promo: 0, 1, 0, 1, 1, 0\nvisits: 3, 8, 2, 9, 5, 4\ncountry_MY: 1, 1, 1, 1, 1, 1'; el.appendChild(ta);
+        const c = ctrls(el), out = readout(el); let th = 0.15;
+        slider(c, 'threshold', 0, 1, 0.01, th, v => { th = v; calc(); }, v => v.toFixed(2)); ta.addEventListener('input', calc);
+        function calc() {
+            const rows = ta.value.split('\n').map(l => l.split(':')).filter(p => p.length === 2).map(([n, v]) => { const x = nums(v), m = x.reduce((a, b) => a + b, 0) / x.length; return { n: n.trim(), m, v: x.reduce((a, b) => a + (b - m) ** 2, 0) / x.length }; });
+            out.textContent = rows.map(r => `${r.n.padEnd(12)} mean ${r3(r.m).padStart(6)}   variance ${r3(r.v).padStart(7)}   ${r.v > th ? 'KEEP' : 'DROP'}`).join('\n') + `\n(population variance, as VarianceThreshold uses. A binary feature has variance p(1 − p).)`;
+        }
+        calc();
+    };
+
+    /* ---- Apriori: itemset supports, frequent itemsets and rule confidence ---- */
+    V.apriori = (el, cfg) => {
+        head(el, 'Itemsets, support and confidence (Apriori)', 'One transaction per line. Default is a past final (TABLE Q4: {A,C,D}, {B,C,D}, {A,B,C,D}, {B,D}, {A,B,C,D}). Move the minimum support to see which itemsets are frequent.');
+        const ta = document.createElement('textarea'); ta.className = 'txt'; ta.rows = 5; ta.style.width = '100%'; ta.style.fontFamily = 'JetBrains Mono, monospace'; ta.style.fontSize = '13px';
+        ta.value = (cfg && cfg.data) || 'A, C, D\nB, C, D\nA, B, C, D\nB, D\nA, B, C, D'; el.appendChild(ta);
+        const c = ctrls(el); let ms = 0.4, mc = 0.6;
+        slider(c, 'min support', 0.05, 1, 0.05, ms, v => { ms = v; calc(); }, v => Math.round(v * 100) + '%');
+        slider(c, 'min confidence', 0.05, 1, 0.05, mc, v => { mc = v; calc(); }, v => Math.round(v * 100) + '%');
+        ta.addEventListener('input', calc);
+        const tb = box(el); tb.className = 'mtx'; const out = readout(el);
+        function calc() {
+            const T = ta.value.split('\n').map(l => [...new Set(l.split(/[,{}]/).map(s => s.trim()).filter(Boolean))]).filter(t => t.length);
+            const items = [...new Set(T.flat())].sort(), N = T.length;
+            const sup = s => T.filter(t => s.every(i => t.includes(i))).length;
+            const sets = []; const n = items.length; if (n > 10) { out.textContent = 'Use at most 10 distinct items.'; return; }
+            for (let m = 1; m < (1 << n); m++) { const s = items.filter((_, i) => m & (1 << i)); const k = sup(s); if (k) sets.push({ s, k }); }
+            sets.sort((a, b) => a.s.length - b.s.length || b.k - a.k);
+            tb.innerHTML = `<table class="mini"><tr><th>Itemset</th><th>Count</th><th>Support</th><th>Frequent?</th></tr>${sets.map(x => `<tr><td>{${x.s.join(', ')}}</td><td>${x.k}</td><td>${x.k}/${N} = ${Math.round(x.k / N * 100)}%</td><td class="${x.k / N >= ms - 1e-9 ? 'hit' : 'miss'}">${x.k / N >= ms - 1e-9 ? 'yes' : 'no'}</td></tr>`).join('')}</table>`;
+            const freq = sets.filter(x => x.k / N >= ms - 1e-9 && x.s.length >= 2), rules = [];
+            freq.forEach(({ s, k }) => { for (let m = 1; m < (1 << s.length) - 1; m++) { const A = s.filter((_, i) => m & (1 << i)), B = s.filter((_, i) => !(m & (1 << i))); const cf = k / sup(A), lift = cf / (sup(B) / N); rules.push(`{${A.join(',')}} → {${B.join(',')}}   conf = ${k}/${sup(A)} = ${pct(cf)}   lift = ${r3(lift)}${cf >= mc - 1e-9 ? '   ✓ strong' : ''}`); } });
+            out.textContent = `${N} transactions, ${items.length} items, ${sets.length} itemsets that occur at least once (by size: ${[1, 2, 3, 4, 5].map(z => sets.filter(x => x.s.length === z).length).filter(Boolean).join(' / ')}).\nFrequent at ≥ ${Math.round(ms * 100)}%: ${sets.filter(x => x.k / N >= ms - 1e-9).map(x => '{' + x.s.join(',') + '}').join(' ')}\n\nRules from frequent itemsets (confidence = supp(A∪B)/supp(A)):\n` + (rules.join('\n') || '(no frequent itemsets with 2+ items)');
+        }
+        calc();
+    };
+
+    /* ---- Grid search vs random search ---- */
+    V.gridsearch = el => {
+        head(el, 'Grid search vs random search', 'Each square is one hyperparameter combination (C × γ for an SVM); colour = cross-validated accuracy (darker = better). Grid search tries every listed value; random search samples a fixed budget of combinations.');
+        const cv = canvas(el, 640, 300), c = ctrls(el), out = readout(el); let mode = 'grid', budget = 9, seed = 2, G = 5;
+        select(c, 'method', [['grid', 'Grid search'], ['random', 'Random search']], mode, v => { mode = v; draw(); });
+        slider(c, 'grid values per axis', 2, 8, 1, G, v => { G = v; draw(); });
+        slider(c, 'random budget', 3, 30, 1, budget, v => { budget = v; draw(); });
+        button(c, 'Resample', () => { seed++; draw(); });
+        const score = (x, y) => 0.6 + 0.33 * Math.exp(-((x - 0.62) ** 2 / 0.02 + (y - 0.3) ** 2 / 0.05));
+        function draw() {
+            cv.clear(); const A = axes(cv, [0, 1], [0, 1], { xl: 'log C', yl: 'log γ', xt: [0, 0.5, 1], yt: [0, 0.5, 1] }); const { ctx } = cv;
+            for (let i = 0; i < 40; i++) for (let j = 0; j < 40; j++) { const s = score((i + .5) / 40, (j + .5) / 40); ctx.fillStyle = PAL[4]; ctx.globalAlpha = (s - 0.6) * 2.4; ctx.fillRect(A.X(i / 40), A.Y((j + 1) / 40), A.X(1 / 40) - A.X(0) + 1, A.Y(0) - A.Y(1 / 40) + 1); } ctx.globalAlpha = 1;
+            let pts = [];
+            if (mode === 'grid') for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) pts.push([(i + .5) / G, (j + .5) / G]);
+            else { const r = rng(seed * 13); for (let i = 0; i < budget; i++) pts.push([r(), r()]); }
+            let best = pts[0]; pts.forEach(p => { if (score(...p) > score(...best)) best = p; dot(ctx, A.X(p[0]), A.Y(p[1]), 4.5, css('surface'), css('ink')); });
+            dot(ctx, A.X(best[0]), A.Y(best[1]), 8, null, PAL[1]);
+            out.textContent = `${mode === 'grid' ? `Grid search: ${G} × ${G} = ${pts.length} combinations, each trained with k-fold CV (5-fold → ${pts.length * 5} fits).` : `Random search: ${pts.length} random combinations (5-fold → ${pts.length * 5} fits).`}\nBest found: accuracy ${r3(score(...best))} (true optimum 0.930). ${mode === 'grid' ? 'Exhaustive but cost grows as values^parameters, and it can miss an optimum between grid lines.' : 'Same budget explores more distinct values of each parameter; usually finds a near-optimum faster when few parameters matter.'}`;
+        }
+        draw();
+    };
+
+    /* ---- Min-max and z-score for one value (Test 2 Q11 style) ---- */
+    V.scale1 = el => {
+        head(el, 'Scale one value by hand', 'Default is Test 2 Q11: training values 20, 30, 40, 50, 60 and a new x = 45. The scaler is FIT on training data only, then applied to x.');
+        const c = ctrls(el), out = readout(el); let xs = [20, 30, 40, 50, 60], x = 45, sd = 'pop';
+        textIn(c, 'training values', xs.join(', '), v => { xs = nums(v); calc(); }, 200);
+        numIn(c, 'x', x, v => { x = v; calc(); }, 'any', 70);
+        select(c, 'std', [['pop', 'population (÷n)'], ['samp', 'sample (÷n−1)']], sd, v => { sd = v; calc(); });
+        function calc() {
+            if (xs.length < 2) { out.textContent = 'Enter at least two values.'; return; }
+            const n = xs.length, mn = Math.min(...xs), mx = Math.max(...xs), m = xs.reduce((a, b) => a + b, 0) / n;
+            const s = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / (sd === 'pop' ? n : n - 1));
+            const so = xs.slice().sort((a, b) => a - b), q = p => { const k = (n - 1) * p, f = Math.floor(k); return so[f] + (so[Math.min(f + 1, n - 1)] - so[f]) * (k - f); };
+            const med = q(0.5), iqr = q(0.75) - q(0.25);
+            out.textContent = `min = ${mn}, max = ${mx}, mean μ = ${r3(m)}, std σ = ${r3(s)} (${sd === 'pop' ? 'population' : 'sample'})\n` +
+                `Min-max  x' = (x − min)/(max − min) = (${x} − ${mn})/(${mx} − ${mn}) = ${r3((x - mn) / (mx - mn))}\n` +
+                `Z-score  z  = (x − μ)/σ = (${x} − ${r3(m)})/${r3(s)} = ${r3((x - m) / s)}\n` +
+                `Robust   x' = (x − median)/IQR = (${x} − ${r3(med)})/${r3(iqr)} = ${r3((x - med) / iqr)}   ← use this when there are extreme outliers`;
+        }
+        calc();
+    };
+
+    /* ---- Gini for a split (Test 2 Q14 style) ---- */
+    V.ginisplit = el => {
+        head(el, 'Compare two candidate splits by weighted Gini', 'Default is Test 2 Q14. Enter (Pass, Fail) counts for the left and right child of each split.');
+        const st = { A: [[5, 1], [1, 3]], B: [[4, 1], [2, 3]] };
+        const tb = box(el); tb.className = 'mtx'; const out = readout(el);
+        tb.innerHTML = `<table class="mini"><tr><th>Split</th><th>Left (Pass, Fail)</th><th>Right (Pass, Fail)</th></tr>${['A', 'B'].map(s => `<tr><th>${s}</th>${[0, 1].map(ch => `<td><input data-s="${s}" data-c="${ch}" data-k="0" value="${st[s][ch][0]}" style="width:46px"> , <input data-s="${s}" data-c="${ch}" data-k="1" value="${st[s][ch][1]}" style="width:46px"></td>`).join('')}</tr>`).join('')}</table>`;
+        tb.querySelectorAll('input').forEach(i => i.addEventListener('input', () => { st[i.dataset.s][+i.dataset.c][+i.dataset.k] = parseFloat(i.value) || 0; calc(); }));
+        const g = ([a, b]) => { const n = a + b; return n ? 1 - (a / n) ** 2 - (b / n) ** 2 : 0; };
+        function calc() {
+            const res = {}; let s = '';
+            ['A', 'B'].forEach(k => {
+                const [L, R] = st[k], nL = L[0] + L[1], nR = R[0] + R[1], N = nL + nR;
+                const w = nL / N * g(L) + nR / N * g(R); res[k] = w;
+                s += `Split ${k}: Gini(L) = 1 − (${L[0]}/${nL})² − (${L[1]}/${nL})² = ${r3(g(L))};  Gini(R) = 1 − (${R[0]}/${nR})² − (${R[1]}/${nR})² = ${r3(g(R))}\n         weighted = ${nL}/${N} × ${r3(g(L))} + ${nR}/${N} × ${r3(g(R))} = ${r3(w)}\n`;
+            });
+            const best = res.A <= res.B ? 'A' : 'B';
+            out.textContent = s + `\nPrefer split ${best}: lower weighted Gini (${r3(res[best])}) means purer child nodes.`;
+        }
+        calc();
+    };
+
 })();
