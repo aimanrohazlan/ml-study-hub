@@ -621,6 +621,7 @@
         sb.classList.toggle('open', open);
         $('#scrim').hidden = !open;
         $('#mobile-menu').setAttribute('aria-expanded', String(open));
+        syncSideBtn();
     }
     function closeSidebar() { if ($('#sidebar').classList.contains('open')) toggleSidebar(false); }
 
@@ -643,7 +644,7 @@
             else if (d.action === 'close-sidebar') toggleSidebar(false);
             else if (d.action === 'print') window.print();
             else if (d.action === 'theme') toggleTheme();
-            else if (d.action === 'hide-sidebar') setSideHidden(!document.documentElement.classList.contains('side-hidden'));
+            else if (d.action === 'hide-sidebar') { if (narrow()) toggleSidebar(); else setSideHidden(!document.documentElement.classList.contains('side-hidden')); }
             else if (d.action === 'reset-progress') {
                 if (confirmTap(t, 'Tap again to erase all progress')) { S.reset(); buildNav(); render(current); }
             }
@@ -762,12 +763,18 @@
         }
     });
 
-    /* Desktop-only sidebar collapse; remembered per browser. */
+    /* Floating menu button: collapses the sidebar on desktop (remembered), slides it in/out on mobile. */
+    const narrow = () => window.innerWidth <= 900;
+    function syncSideBtn() {
+        const open = narrow() ? $('#sidebar').classList.contains('open') : !document.documentElement.classList.contains('side-hidden');
+        const b = $('#side-btn'); b.textContent = open ? '⇤' : '☰'; b.title = open ? 'Hide menu' : 'Show menu'; b.setAttribute('aria-label', b.title); b.setAttribute('aria-expanded', String(open));
+    }
     function setSideHidden(on) {
         document.documentElement.classList.toggle('side-hidden', on);
-        const b = $('#side-btn'); b.textContent = on ? '☰' : '⇤'; b.title = on ? 'Show menu' : 'Hide menu'; b.setAttribute('aria-label', b.title); b.setAttribute('aria-expanded', String(!on));
         S.pref('side-hidden', on ? '1' : '0');
+        syncSideBtn();
     }
+    window.addEventListener('resize', syncSideBtn);
     setSideHidden(S.pref('side-hidden') === '1');
 
     /* ---------- Boot ---------- */

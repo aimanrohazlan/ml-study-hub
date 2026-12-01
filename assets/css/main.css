@@ -533,8 +533,9 @@ input.txt:focus, select.txt:focus, .field input:focus, .field select:focus { out
     .side-hidden .sidebar { transform: translateX(-102%); }
     .side-hidden .main { margin-left: 0; width: 100%; }
 }
-@media (max-width: 900px) { .side-btn { display: none !important; } }
 @media print { .side-btn { display: none !important; } }
 
 /* Sidebar toggle floats bottom-right so it is reachable while scrolling (desktop). */
 .side-btn { position: fixed; right: 24px; bottom: 24px; z-index: 60; box-shadow: var(--shadow); background: var(--surface); width: 44px; height: 44px; padding: 0 !important; border-radius: 50% !important; display: grid; place-items: center; font-size: 18px !important; }
+@media (max-width: 900px) { .side-btn { right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } }
+.mobile-menu { display: none !important; } /* replaced by the floating .side-btn */
