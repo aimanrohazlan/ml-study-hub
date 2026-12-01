@@ -765,7 +765,7 @@
     /* Desktop-only sidebar collapse; remembered per browser. */
     function setSideHidden(on) {
         document.documentElement.classList.toggle('side-hidden', on);
-        const b = $('#side-btn'); b.textContent = on ? '☰ Show menu' : '⇤ Hide menu'; b.setAttribute('aria-expanded', String(!on));
+        const b = $('#side-btn'); b.textContent = on ? '☰' : '⇤'; b.title = on ? 'Show menu' : 'Hide menu'; b.setAttribute('aria-label', b.title); b.setAttribute('aria-expanded', String(!on));
         S.pref('side-hidden', on ? '1' : '0');
     }
     setSideHidden(S.pref('side-hidden') === '1');

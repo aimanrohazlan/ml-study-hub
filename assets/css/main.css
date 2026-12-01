@@ -537,4 +537,4 @@ input.txt:focus, select.txt:focus, .field input:focus, .field select:focus { out
 @media print { .side-btn { display: none !important; } }
 
 /* Sidebar toggle floats bottom-right so it is reachable while scrolling (desktop). */
-.side-btn { position: fixed; right: 24px; bottom: 24px; z-index: 60; box-shadow: var(--shadow); background: var(--surface); }
+.side-btn { position: fixed; right: 24px; bottom: 24px; z-index: 60; box-shadow: var(--shadow); background: var(--surface); width: 44px; height: 44px; padding: 0 !important; border-radius: 50% !important; display: grid; place-items: center; font-size: 18px !important; }
