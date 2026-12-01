@@ -643,6 +643,7 @@
             else if (d.action === 'close-sidebar') toggleSidebar(false);
             else if (d.action === 'print') window.print();
             else if (d.action === 'theme') toggleTheme();
+            else if (d.action === 'hide-sidebar') setSideHidden(!document.documentElement.classList.contains('side-hidden'));
             else if (d.action === 'reset-progress') {
                 if (confirmTap(t, 'Tap again to erase all progress')) { S.reset(); buildNav(); render(current); }
             }
@@ -760,6 +761,14 @@
             draftTimer = setTimeout(() => { S.load().answers[key] = val; S.save(); }, 400);
         }
     });
+
+    /* Desktop-only sidebar collapse; remembered per browser. */
+    function setSideHidden(on) {
+        document.documentElement.classList.toggle('side-hidden', on);
+        const b = $('#side-btn'); b.textContent = on ? '☰ Show menu' : '⇤ Hide menu'; b.setAttribute('aria-expanded', String(!on));
+        S.pref('side-hidden', on ? '1' : '0');
+    }
+    setSideHidden(S.pref('side-hidden') === '1');
 
     /* ---------- Boot ---------- */
     let framed = false; try { framed = window.self !== window.top; } catch (e) { framed = true; }

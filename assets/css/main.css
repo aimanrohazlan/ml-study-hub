@@ -526,3 +526,12 @@ input.txt:focus, select.txt:focus, .field input:focus, .field select:focus { out
     .scen details > div, .qcheck details > div { display: block !important; }
 }
 .subj .src.plain { color: var(--muted); background: var(--surface-2); }
+
+/* Collapsible sidebar (desktop). Mobile keeps its own slide-in menu. */
+.sidebar, .main { transition: transform .25s ease, margin-left .25s ease, width .25s ease; }
+@media (min-width: 901px) {
+    .side-hidden .sidebar { transform: translateX(-102%); }
+    .side-hidden .main { margin-left: 0; width: 100%; }
+}
+@media (max-width: 900px) { .side-btn { display: none !important; } }
+@media print { .side-btn { display: none !important; } }
