@@ -24,6 +24,7 @@
     const GLOBAL_PAGES = [
         { id: 'home', title: 'Quick Start', ico: '⌂', file: false },
         { id: 'pastyear', title: 'Final Exam Question Map', ico: '★' },
+        { id: 'pipeline', title: 'ML Pipeline Decision Tree', ico: '⑂' },
         { id: 'test2', title: 'Test 2 Worked Answers', ico: '✎' },
         { id: 'cheat', title: 'Master Cheat Sheet', ico: '☰' },
         { id: 'formulas', title: 'Formula Sheet', ico: 'ƒ' },
@@ -365,6 +366,10 @@
         },
         pastyear(p, data) {
             return `<header class="hero"><p class="eyebrow">Final exam prep</p><h2>${esc(p.title)}</h2><p class="sub">${data.sub}</p></header>${data.html}`;
+        },
+        pipeline(p) {
+            return `<header class="hero"><p class="eyebrow">Final exam prep</p><h2>${esc(p.title)}</h2><p class="sub">The whole pipeline from Lectures 1–11 as one tree. Filter by learning path or lecture, search, or switch on decision mode and answer the questions to trace the path for your scenario.</p></header>
+                <div class="vis" data-vis="pipeline"></div>`;
         },
         test2(p, data) {
             return `<header class="hero"><p class="eyebrow">Final exam prep</p><h2>${esc(p.title)}</h2><p class="sub">${data.sub}</p></header>${data.html}`;
